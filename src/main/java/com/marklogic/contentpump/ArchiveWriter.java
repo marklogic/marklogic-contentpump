@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011-2024 Progress Software Corporation and/or its subsidiaries or affiliates. All Rights Reserved.
+ * Copyright (c) 2011-2026 Progress Software Corporation and/or its subsidiaries or affiliates. All Rights Reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -122,6 +122,15 @@ implements MarkLogicConstants, ConfigConstants {
             } else {
                 LOG.error("Found document with empty URI.");
             }
+            return;
+        }
+        try {
+            // Validate once, up front, for the whole document: reject
+            // URIs that would resolve above the archive root ("zip
+            // slip", CWE-22) before any partial entry is written for it.
+            URIUtil.sanitizeZipEntryName(zipEntryName);
+        } catch (IOException e) {
+            LOG.error("Skipping " + uri + ": " + e.getMessage());
             return;
         }
         if (ContentType.BINARY.equals(type)) {
