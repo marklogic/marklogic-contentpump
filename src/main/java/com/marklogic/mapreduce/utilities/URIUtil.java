@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011-2016 Progress Software Corporation and/or its subsidiaries or affiliates. All Rights Reserved.
+ * Copyright (c) 2011-2026 Progress Software Corporation and/or its subsidiaries or affiliates. All Rights Reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,7 +15,10 @@
  */
 package com.marklogic.mapreduce.utilities;
 
+import java.io.IOException;
 import java.net.URI;
+import java.util.ArrayDeque;
+import java.util.Deque;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -98,5 +101,160 @@ public class URIUtil implements MarkLogicConstants {
             LOG.warn("Error parsing URI " + uriStr + ".");
             return uriStr;
         }
+    }
+
+    /**
+     * Resolves a document-URI-derived child path against a concrete base
+     * output directory (e.g. -output_file_path), and verifies that the
+     * result does not escape that directory. Purely lexical string
+     * normalization, no filesystem I/O.
+     *
+     * @param baseDir concrete, non-root base output directory, using '/'
+     *                as path separator
+     * @param childPath path derived from a document URI; may be absolute
+     *                  (leading '/') or relative, and may contain ".."
+     *                  segments
+     * @return the normalized, safe absolute path string; always equal to
+     *         or nested under the normalized form of baseDir
+     * @throws IOException if the resolved path would escape baseDir
+     */
+    public static String resolveContainedPath(String baseDir,
+            String childPath) throws IOException {
+        String normalizedBase = normalizeSlashPath(baseDir);
+        String normalized = containedOrThrow(normalizedBase, childPath,
+                baseDir, childPath);
+        if (normalized.indexOf('\\') >= 0 || normalizedBase.indexOf('\\') >= 0) {
+            // Re-check treating '\' as a separator too, in case a ".."
+            // is hiding next to a literal '\' segment.
+            String baseBoth = normalizeSlashPath(normalizedBase.replace('\\', '/'));
+            String resolvedBoth = normalizeSlashPath(normalized.replace('\\', '/'));
+            if (!isContained(baseBoth, resolvedBoth)) {
+                throw new IOException("Document URI resolves outside of " +
+                    "output path \"" + baseDir + "\": " + childPath);
+            }
+        }
+        return normalized;
+    }
+
+    private static boolean isContained(String normalizedBase, String resolved) {
+        if (resolved.equals(normalizedBase)) {
+            return true;
+        }
+        // "/" + "/" would wrongly require a "//" prefix when base is root.
+        String prefix = normalizedBase.equals("/") ?
+                normalizedBase : normalizedBase + "/";
+        return resolved.startsWith(prefix);
+    }
+
+    private static String containedOrThrow(String normalizedBase,
+            String childPath, String baseDirForMessage,
+            String childPathForMessage) throws IOException {
+        String combined = (childPath.length() > 0 && childPath.charAt(0) == '/') ?
+                normalizedBase + childPath : normalizedBase + "/" + childPath;
+        String normalized = normalizeSlashPath(combined);
+        if (!isContained(normalizedBase, normalized)) {
+            throw new IOException("Document URI resolves outside of " +
+                "output path \"" + baseDirForMessage + "\": " +
+                childPathForMessage);
+        }
+        return normalized;
+    }
+
+    /**
+     * Validates that a document URI is safe to use, unmodified, as a
+     * ZipEntry name in an archive output. The URI is returned unchanged
+     * -- it is not a filesystem path, so it may legitimately contain a
+     * scheme or repeated '/' characters that must not be rewritten.
+     *
+     * @param uri raw document URI string, to be used directly as a
+     *            ZipEntry name
+     * @return {@code uri}, unchanged
+     * @throws IOException if the URI would resolve above the archive root
+     */
+    public static String sanitizeZipEntryName(String uri) throws IOException {
+        checkNoEscape(uri, uri);
+        // Also check with '\' treated as a separator, since some zip
+        // extractors (e.g. on Windows) do so on extraction.
+        String slashOnly = uri.replace('\\', '/');
+        if (!slashOnly.equals(uri)) {
+            checkNoEscape(slashOnly, uri);
+        }
+        return uri;
+    }
+
+    /**
+     * Simulates walking a '/'-separated path's segments, throwing if a
+     * ".." would walk above the available depth (i.e. escape the root).
+     */
+    private static void checkNoEscape(String pathLike, String originalUri)
+            throws IOException {
+        String[] parts = pathLike.split("/");
+        Deque<String> depth = new ArrayDeque<String>();
+        for (String part : parts) {
+            String kind = classifySegment(part);
+            if (kind == null) {
+                depth.addLast(part);
+            } else if ("..".equals(kind)) {
+                if (depth.isEmpty()) {
+                    throw new IOException("Document URI would escape the " +
+                        "archive root: " + originalUri);
+                }
+                depth.removeLast();
+            }
+        }
+    }
+
+    
+    private static String classifySegment(String part) {
+        int end = part.length();
+        while (end > 0 && part.charAt(end - 1) == ' ') {
+            end--;
+        }
+        String stripped = part.substring(0, end);
+        if (stripped.isEmpty() || ".".equals(stripped)) {
+            return ".";
+        }
+        if ("..".equals(stripped)) {
+            return "..";
+        }
+        return null;
+    }
+
+    /**
+     * Lexically normalizes a '/'-separated path, collapsing "." and
+     * ".." segments. A ".." above the root (or above the first segment
+     * of a relative path) has no effect, pinning the result at the root
+     * instead of escaping it. Only '/' is treated as a separator; '\'
+     * is a valid Unix filename character and is left untouched (see
+     * {@link #resolveContainedPath(String, String)} for backslash
+     * escape detection).
+     */
+    private static String normalizeSlashPath(String path) {
+        boolean absolute = path.length() > 0 && path.charAt(0) == '/';
+        String[] parts = path.split("/");
+        Deque<String> stack = new ArrayDeque<String>();
+        for (String part : parts) {
+            String kind = classifySegment(part);
+            if (kind == null) {
+                stack.addLast(part);
+            } else if ("..".equals(kind) && !stack.isEmpty()) {
+                stack.removeLast();
+            }
+        }
+        String joined = join(stack);
+        return absolute ? "/" + joined : joined;
+    }
+
+    private static String join(Deque<String> stack) {
+        StringBuilder sb = new StringBuilder();
+        boolean first = true;
+        for (String part : stack) {
+            if (!first) {
+                sb.append('/');
+            }
+            sb.append(part);
+            first = false;
+        }
+        return sb.toString();
     }
 }
