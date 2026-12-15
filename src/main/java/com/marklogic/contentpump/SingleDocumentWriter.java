@@ -21,7 +21,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URI;
 import java.nio.charset.Charset;
 
 import org.apache.commons.logging.Log;
@@ -31,6 +30,7 @@ import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.LocalFileSystem;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.util.Shell;
 import org.apache.hadoop.mapreduce.RecordWriter;
 import org.apache.hadoop.mapreduce.TaskAttemptContext;
 
@@ -76,14 +76,29 @@ implements MarkLogicConstants, ConfigConstants, InternalConstants {
         OutputStream os = null;
         try {
             String childPath = URIUtil.getPathFromURI(uri);
-            Path path;
-            if (childPath.charAt(0) == '/') {
-                // concatenate outputPath with path to form the path
-                path = new Path(dir.toString() + childPath);
-            } else {
-                path = new Path(dir, childPath);
+            // Qualify dir so a relative -output_file_path is resolved,
+            // and check containment only on the path (not scheme/
+            // authority, e.g. "hdfs://host:8020") to avoid corrupting it.
+            FileSystem fs = dir.getFileSystem(conf);
+            Path qualifiedDir = fs.makeQualified(dir);
+            // The Windows-aware containment check only applies when the
+            // write actually lands on a local filesystem on a Windows
+            // host; otherwise it wrongly rejects valid Unix paths such
+            // as a literal trailing-space directory name.
+            boolean checkWindowsPathVariants =
+                    (fs instanceof LocalFileSystem) && Shell.WINDOWS;
+            String containedPath;
+            try {
+                containedPath = URIUtil.resolveContainedPath(
+                        qualifiedDir.toUri().getPath(), childPath,
+                        checkWindowsPathVariants);
+            } catch (IOException e) {
+                LOG.error("Skipping " + uri + ": " + e.getMessage());
+                return;
             }
-            FileSystem fs = path.getFileSystem(conf);
+            // Reconstruct with the original scheme/authority preserved.
+            Path path = new Path(qualifiedDir.toUri().getScheme(),
+                    qualifiedDir.toUri().getAuthority(), containedPath);
             if (fs instanceof LocalFileSystem) {
                 File f = new File(path.toUri().getPath());
                 if (!f.exists()) {
@@ -162,22 +177,5 @@ implements MarkLogicConstants, ConfigConstants, InternalConstants {
                 os.close();
             }
         }      
-    }
-    
-    protected static String getPathFromURI(DocumentURI uri)  {
-        String uriStr = uri.getUri();
-        try {
-            URI child = new URI(uriStr);
-            String childPath;
-            if (child.isOpaque()) {
-                childPath = child.getSchemeSpecificPart();
-            } else {
-                childPath = child.getPath();
-            }
-            return childPath;
-        } catch (Exception ex) {
-            LOG.error("Error parsing URI " + uriStr + ".");
-            return uriStr;
-        }
     }
 }
