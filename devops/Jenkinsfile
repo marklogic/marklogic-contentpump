@@ -1,0 +1,142 @@
+import groovy.json.JsonOutput
+
+def artifactoryServer() {
+    Artifactory.newServer(
+        url: 'https://bed-artifactory.bedford.progress.com:443/artifactory/',
+        credentialsId: 'builder-credentials-artifactory'
+    )
+}
+
+def uploadArtifacts(List<String> patterns, String directory) {
+    def tier = env.BRANCH_NAME?.startsWith('release-') ? 'release' : 'dev'
+    def destination = "ml-generic-${tier}-tierpoint/b${env.MLCP_BASE_VERSION.tokenize('.')[0]}/${directory}/"
+    def files = patterns.collect { pattern ->
+        [pattern: pattern, target: destination, flat: 'true',
+         props: "build.number=${env.BUILD_NUMBER};build.name=${env.JOB_NAME}"]
+    }
+    artifactoryServer().upload(spec: JsonOutput.toJson([files: files]), failNoOp: true)
+}
+
+pipeline {
+    agent { label 'DBlinuxBuild' }
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        timestamps()
+    }
+    environment {
+        JAVA_HOME = '/home/builder/java/jdk-11.0.20'
+        MAVEN_HOME = '/home/builder/mvn/apache-maven-3.6.3'
+        PATH = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}"
+    }
+    stages {
+        stage('Prepare MLCP') {
+            steps {
+                cleanWs()
+                checkout scm
+                script {
+                    def branch = env.CHANGE_BRANCH ?: env.BRANCH_NAME
+                    if (!branch) error 'Cannot determine the MLCP source branch'
+                    def version = sh(script: 'mvn -q -DforceStdout help:evaluate -Dexpression=project.version', returnStdout: true).trim()
+                    def xccVersion = sh(script: 'mvn -q -DforceStdout help:evaluate -Dexpression=xccVersion', returnStdout: true).trim()
+                    if (!(version ==~ /\d+(?:\.\d+)+/)) error "Invalid MLCP version: ${version}"
+                    if (!(xccVersion ==~ /\d+(?:\.\d+)+/)) error "Invalid XCC version: ${xccVersion}"
+                    env.MLCP_BASE_VERSION = version
+                    env.XCC_VERSION = xccVersion
+                    env.MLCP_BUILD_VERSION = version
+                    env.XCC_RELEASE = branch.startsWith('release-') ? 'true' : 'false'
+                    if (env.XCC_RELEASE == 'false') {
+                        def date = new Date().format('yyyyMMdd', TimeZone.getTimeZone('America/Los_Angeles'))
+                        env.MLCP_BUILD_VERSION = "${version}.${date}"
+                    }
+
+                    def tier = env.XCC_RELEASE == 'true' ? 'release' : 'dev'
+                    def xccName = "MarkXCC.Java-${xccVersion}${env.XCC_RELEASE == 'true' ? '' : '-nightly'}.zip"
+                    def source = "ml-generic-${tier}-tierpoint/b${xccVersion.tokenize('.')[0]}/xcc/${xccName}"
+                    def spec = [files: [[pattern: source, target: 'xcc-input/', flat: 'true']]]
+                    artifactoryServer().download(spec: JsonOutput.toJson(spec), failNoOp: true)
+                    if (!fileExists("xcc-input/${xccName}")) error "Missing XCC package: ${source}"
+                    env.XCC_PACKAGE = "xcc-input/${xccName}"
+                    fingerprint env.XCC_PACKAGE
+                }
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    escaped_version="${XCC_VERSION//./[.]}"
+                    if [[ "$XCC_RELEASE" == true ]]; then
+                        jar_pattern="^lib/marklogic-xcc-${escaped_version}\\.jar$"
+                    else
+                        jar_pattern="^lib/marklogic-xcc-${escaped_version}\\.[0-9]{8}\\.jar$"
+                    fi
+                    entries=$(unzip -Z -1 "$XCC_PACKAGE")
+                    matches=$(printf '%s\\n' "$entries" | grep -E "$jar_pattern" || true)
+                    if [[ -z "$matches" || "$matches" == *$'\\n'* ]]; then
+                        echo "Expected exactly one matching XCC JAR in $XCC_PACKAGE" >&2
+                        exit 1
+                    fi
+                    unzip -p "$XCC_PACKAGE" "$matches" > "src/lib/marklogic-xcc-${XCC_VERSION}.jar"
+                    test -s "src/lib/marklogic-xcc-${XCC_VERSION}.jar"
+                    unzip -tqq "src/lib/marklogic-xcc-${XCC_VERSION}.jar"
+                    find src/lib -maxdepth 1 -type f -name 'marklogic-xcc-*.jar' \
+                        ! -name "marklogic-xcc-${XCC_VERSION}.jar" -print -delete
+                    echo "Using $matches from $XCC_PACKAGE"
+                    '''
+            }
+        }
+        stage('Build MLCP') {
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    if [[ "$MLCP_BUILD_VERSION" != "$MLCP_BASE_VERSION" ]]; then
+                        mvn -B versions:set -DnewVersion="$MLCP_BUILD_VERSION" -DgenerateBackupPoms=false
+                    fi
+                    mvn -B clean package -DskipTests=true
+                    '''
+                archiveArtifacts artifacts: 'deliverable/mlcp-*-bin.zip', fingerprint: true
+                archiveArtifacts artifacts: 'deliverable/mlcp-*-src.zip', fingerprint: true
+                archiveArtifacts artifacts: 'deliverable/mlcp-*.spdx.json', fingerprint: true
+                archiveArtifacts artifacts: 'deliverable/Legal_Notice_File_for_Progress_MarkLogic_Content_Pump_*.txt', fingerprint: true
+            }
+        }
+        stage('Publish MLCP') {
+            when {
+                allOf {
+                    not { changeRequest() }
+                    anyOf {
+                        branch 'develop'
+                        branch 'develop-*'
+                        expression { env.BRANCH_NAME?.startsWith('release-') }
+                    }
+                }
+            }
+            steps {
+                script {
+                    def files = [
+                        "deliverable/mlcp-${env.MLCP_BUILD_VERSION}-bin.zip",
+                        "deliverable/mlcp-${env.MLCP_BUILD_VERSION}-src.zip",
+                        "deliverable/mlcp-${env.MLCP_BUILD_VERSION}.spdx.json",
+                        "deliverable/Legal_Notice_File_for_Progress_MarkLogic_Content_Pump_${env.MLCP_BUILD_VERSION}.txt"
+                    ]
+                    files.each { file ->
+                        if (!fileExists(file)) error "Missing required MLCP artifact: ${file}"
+                    }
+                    if (!env.BRANCH_NAME.startsWith('release-')) {
+                        files.each { file ->
+                            def nightly = file.replace(env.MLCP_BUILD_VERSION, "${env.MLCP_BASE_VERSION}.nightly")
+                            withEnv(["MLCP_ARTIFACT=${file}", "MLCP_NIGHTLY=${nightly}"]) {
+                                sh 'cp -p -- "$MLCP_ARTIFACT" "$MLCP_NIGHTLY"'
+                            }
+                        }
+                    }
+                    uploadArtifacts(['deliverable/mlcp-*-bin.zip', 'deliverable/mlcp-*-src.zip'], 'mlcp')
+                    uploadArtifacts(['deliverable/mlcp-*.spdx.json'], 'sbom')
+                    uploadArtifacts(['deliverable/Legal_Notice_File_for_Progress_MarkLogic_Content_Pump_*.txt'], 'notices')
+                }
+            }
+        }
+    }
+    post {
+        always {
+            cleanWs()
+        }
+    }
+}
