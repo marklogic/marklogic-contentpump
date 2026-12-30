@@ -60,6 +60,9 @@ pipeline {
                         def date = new Date().format('yyyyMMdd', TimeZone.getTimeZone('America/Los_Angeles'))
                         env.MLCP_BUILD_VERSION = "${version}.${date}"
                     }
+                    if (env.MLCP_BUILD_VERSION != version) {
+                        sh(script: "mvn -B versions:set -DnewVersion='${env.MLCP_BUILD_VERSION}' -DgenerateBackupPoms=false")
+                    }
                     def xccVersion = params.XCC_VERSION_OVERRIDE?.trim() ?: env.MLCP_BUILD_VERSION
                     if (!(xccVersion ==~ /\d+(?:\.\d+)+/)) error "Invalid XCC version: ${xccVersion}"
                     env.XCC_VERSION = xccVersion
@@ -94,10 +97,6 @@ pipeline {
             steps {
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    if [[ "$MLCP_BUILD_VERSION" != "$MLCP_BASE_VERSION" ]]; then
-                        mvn -B versions:set -DnewVersion="$MLCP_BUILD_VERSION" -DgenerateBackupPoms=false -DxccVersion="$XCC_VERSION"
-                    fi
-                    mvn -B versions:set-property -Dproperty=xccVersion -DnewVersion="$XCC_VERSION" -DgenerateBackupPoms=false -DxccVersion="$XCC_VERSION"
                     mvn -B clean package -DskipTests=true -DxccVersion="$XCC_VERSION"
                     '''
                 script {
