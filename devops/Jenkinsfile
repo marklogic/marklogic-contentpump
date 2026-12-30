@@ -30,7 +30,7 @@ pipeline {
         PATH = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}"
     }
     stages {
-        stage('Prepare MLCP') {
+        stage('Prepare MLCP with XCC') {
             steps {
                 cleanWs()
                 checkout scm
