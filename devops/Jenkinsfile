@@ -65,18 +65,18 @@ pipeline {
                 }
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    entries=$(unzip -Z -1 "$XCC_PACKAGE")
-                    matches=$(printf '%s\\n' "$entries" | grep -Fx "lib/marklogic-xcc-${XCC_VERSION}.jar" || true)
-                    if [[ -z "$matches" || "$matches" == *$'\\n'* ]]; then
-                        echo "Expected exactly one matching XCC JAR in $XCC_PACKAGE" >&2
+                    jar="lib/marklogic-xcc-${XCC_VERSION}.jar"
+                    count=$(unzip -Z -1 "$XCC_PACKAGE" | awk -v expected="$jar" '$0 == expected { n++ } END { print n+0 }')
+                    if [[ "$count" -ne 1 ]]; then
+                        echo "Expected exactly one $jar in $XCC_PACKAGE" >&2
                         exit 1
                     fi
-                    unzip -p "$XCC_PACKAGE" "$matches" > "src/lib/marklogic-xcc-${XCC_VERSION}.jar"
-                    test -s "src/lib/marklogic-xcc-${XCC_VERSION}.jar"
-                    unzip -tqq "src/lib/marklogic-xcc-${XCC_VERSION}.jar"
+                    unzip -p "$XCC_PACKAGE" "$jar" > "src/$jar"
+                    test -s "src/$jar"
+                    unzip -tqq "src/$jar"
                     find src/lib -maxdepth 1 -type f -name 'marklogic-xcc-*.jar' \
                         ! -name "marklogic-xcc-${XCC_VERSION}.jar" -print -delete
-                    echo "Using $matches from $XCC_PACKAGE"
+                    echo "Using $jar from $XCC_PACKAGE"
                     '''
             }
         }
