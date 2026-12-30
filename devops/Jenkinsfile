@@ -7,6 +7,16 @@ def artifactoryServer() {
     )
 }
 
+def mlcpArtifacts() {
+    def version = env.MLCP_BUILD_VERSION
+    [
+        "deliverable/mlcp-${version}-bin.zip",
+        "deliverable/mlcp-${version}-src.zip",
+        "deliverable/mlcp-${version}.spdx.json",
+        "deliverable/Legal_Notice_File_for_Progress_MarkLogic_Content_Pump_${version}.txt"
+    ]
+}
+
 def uploadArtifacts(List<String> patterns, String directory) {
     def tier = env.BRANCH_NAME?.startsWith('release-') ? 'release' : 'dev'
     def destination = "ml-generic-${tier}-tierpoint/b${env.MLCP_BASE_VERSION.tokenize('.')[0]}/${directory}/"
@@ -90,10 +100,11 @@ pipeline {
                     mvn -B versions:set-property -Dproperty=xccVersion -DnewVersion="$XCC_VERSION" -DgenerateBackupPoms=false -DxccVersion="$XCC_VERSION"
                     mvn -B clean package -DskipTests=true -DxccVersion="$XCC_VERSION"
                     '''
-                archiveArtifacts artifacts: 'deliverable/mlcp-*-bin.zip', fingerprint: true
-                archiveArtifacts artifacts: 'deliverable/mlcp-*-src.zip', fingerprint: true
-                archiveArtifacts artifacts: 'deliverable/mlcp-*.spdx.json', fingerprint: true
-                archiveArtifacts artifacts: 'deliverable/Legal_Notice_File_for_Progress_MarkLogic_Content_Pump_*.txt', fingerprint: true
+                script {
+                    mlcpArtifacts().each { file ->
+                        archiveArtifacts artifacts: file, fingerprint: true, allowEmptyArchive: false
+                    }
+                }
             }
         }
         stage('Publish MLCP') {
@@ -109,15 +120,7 @@ pipeline {
             }
             steps {
                 script {
-                    def files = [
-                        "deliverable/mlcp-${env.MLCP_BUILD_VERSION}-bin.zip",
-                        "deliverable/mlcp-${env.MLCP_BUILD_VERSION}-src.zip",
-                        "deliverable/mlcp-${env.MLCP_BUILD_VERSION}.spdx.json",
-                        "deliverable/Legal_Notice_File_for_Progress_MarkLogic_Content_Pump_${env.MLCP_BUILD_VERSION}.txt"
-                    ]
-                    files.each { file ->
-                        if (!fileExists(file)) error "Missing required MLCP artifact: ${file}"
-                    }
+                    def files = mlcpArtifacts()
                     if (!env.BRANCH_NAME.startsWith('release-')) {
                         files.each { file ->
                             def nightly = file.replace(env.MLCP_BUILD_VERSION, "${env.MLCP_BASE_VERSION}.nightly")
