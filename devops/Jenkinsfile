@@ -39,7 +39,8 @@ pipeline {
                     mkdir -p "$WORKSPACE/maven-tls-diagnostics"
                     java -version
                     for mode in default system; do
-                        args=()
+                        args=(-B -q -DforceStdout
+                              "-Dmaven.repo.local=$WORKSPACE/maven-tls-diagnostics/$mode")
                         if [[ "$mode" == system ]]; then
                             if [[ ! -r /etc/pki/java/cacerts ]]; then
                                 echo "System trust store is not readable: /etc/pki/java/cacerts"
@@ -48,9 +49,8 @@ pipeline {
                             args+=(-Djavax.net.ssl.trustStore=/etc/pki/java/cacerts)
                         fi
                         log="$WORKSPACE/maven-tls-diagnostics/$mode.log"
-                        if timeout 5m mvn -B -q -DforceStdout \
-                            "-Dmaven.repo.local=$WORKSPACE/maven-tls-diagnostics/$mode" \
-                            "${args[@]}" help:evaluate -Dexpression=project.version > "$log" 2>&1; then
+                        if timeout 5m mvn "${args[@]}" help:evaluate \
+                            -Dexpression=project.version > "$log" 2>&1; then
                             echo "Maven $mode trust store: PASS"
                         else
                             status=$?
