@@ -49,7 +49,7 @@ pipeline {
                             args+=(-Djavax.net.ssl.trustStore=/etc/pki/java/cacerts)
                         fi
                         log="$WORKSPACE/maven-tls-diagnostics/$mode.log"
-                        if timeout 5m mvn "${args[@]}" help:evaluate \
+                        if timeout 5m mvn "${args[@]}" org.apache.maven.plugins:maven-help-plugin:3.5.2:evaluate \
                             -Dexpression=project.version > "$log" 2>&1; then
                             echo "Maven $mode trust store: PASS"
                         else
@@ -60,6 +60,9 @@ pipeline {
                             else
                                 echo "Maven $mode failed for a reason other than a recognized TLS error"
                             fi
+                            grep '^\\[ERROR\\]' "$log" | \
+                                sed -E 's#https?://[^[:space:]]+#<repository-url>#g; s/([Pp]assword|[Tt]oken|[Ss]ecret)([=:][[:space:]]*)[^[:space:],;]+/\\1\\2[redacted]/g' | \
+                                sed -n '1,8p' || true
                         fi
                     done
                     echo 'Diagnostic run completed; stopping before build and publication.'
