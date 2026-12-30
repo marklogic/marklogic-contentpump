@@ -24,6 +24,9 @@ pipeline {
         disableConcurrentBuilds()
         timestamps()
     }
+    parameters {
+        string(name: 'XCC_VERSION_OVERRIDE', defaultValue: '', description: 'Optional exact XCC version (for example 12.2.20261230)')
+    }
     environment {
         JAVA_HOME = '/home/builder/java/jdk-11.0.20'
         MAVEN_HOME = '/home/builder/mvn/apache-maven-3.6.3'
@@ -38,20 +41,21 @@ pipeline {
                     def branch = env.CHANGE_BRANCH ?: env.BRANCH_NAME
                     if (!branch) error 'Cannot determine the MLCP source branch'
                     def version = sh(script: 'mvn -q -DforceStdout help:evaluate -Dexpression=project.version', returnStdout: true).trim()
-                    def xccVersion = sh(script: 'mvn -q -DforceStdout help:evaluate -Dexpression=xccVersion', returnStdout: true).trim()
                     if (!(version ==~ /\d+(?:\.\d+)+/)) error "Invalid MLCP version: ${version}"
-                    if (!(xccVersion ==~ /\d+(?:\.\d+)+/)) error "Invalid XCC version: ${xccVersion}"
                     env.MLCP_BASE_VERSION = version
-                    env.XCC_VERSION = xccVersion
                     env.MLCP_BUILD_VERSION = version
                     env.XCC_RELEASE = branch.startsWith('release-') ? 'true' : 'false'
                     if (env.XCC_RELEASE == 'false') {
                         def date = new Date().format('yyyyMMdd', TimeZone.getTimeZone('America/Los_Angeles'))
                         env.MLCP_BUILD_VERSION = "${version}.${date}"
                     }
+                    def xccVersion = params.XCC_VERSION_OVERRIDE?.trim() ?: env.MLCP_BUILD_VERSION
+                    if (!(xccVersion ==~ /\d+(?:\.\d+)+/)) error "Invalid XCC version: ${xccVersion}"
+                    env.XCC_VERSION = xccVersion
 
                     def tier = env.XCC_RELEASE == 'true' ? 'release' : 'dev'
-                    def xccName = "MarkXCC.Java-${xccVersion}${env.XCC_RELEASE == 'true' ? '' : '-nightly'}.zip"
+                    def packageVersion = xccVersion.replaceFirst(/\.(\d{8})$/, '-$1')
+                    def xccName = "MarkXCC.Java-${packageVersion}.zip"
                     def source = "ml-generic-${tier}-tierpoint/b${xccVersion.tokenize('.')[0]}/xcc/${xccName}"
                     def spec = [files: [[pattern: source, target: 'xcc-input/', flat: 'true']]]
                     artifactoryServer().download(spec: JsonOutput.toJson(spec), failNoOp: true)
@@ -61,14 +65,8 @@ pipeline {
                 }
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    escaped_version="${XCC_VERSION//./[.]}"
-                    if [[ "$XCC_RELEASE" == true ]]; then
-                        jar_pattern="^lib/marklogic-xcc-${escaped_version}\\.jar$"
-                    else
-                        jar_pattern="^lib/marklogic-xcc-${escaped_version}\\.[0-9]{8}\\.jar$"
-                    fi
                     entries=$(unzip -Z -1 "$XCC_PACKAGE")
-                    matches=$(printf '%s\\n' "$entries" | grep -E "$jar_pattern" || true)
+                    matches=$(printf '%s\\n' "$entries" | grep -Fx "lib/marklogic-xcc-${XCC_VERSION}.jar" || true)
                     if [[ -z "$matches" || "$matches" == *$'\\n'* ]]; then
                         echo "Expected exactly one matching XCC JAR in $XCC_PACKAGE" >&2
                         exit 1
@@ -87,9 +85,10 @@ pipeline {
                 sh '''#!/bin/bash
                     set -euo pipefail
                     if [[ "$MLCP_BUILD_VERSION" != "$MLCP_BASE_VERSION" ]]; then
-                        mvn -B versions:set -DnewVersion="$MLCP_BUILD_VERSION" -DgenerateBackupPoms=false
+                        mvn -B versions:set -DnewVersion="$MLCP_BUILD_VERSION" -DgenerateBackupPoms=false -DxccVersion="$XCC_VERSION"
                     fi
-                    mvn -B clean package -DskipTests=true
+                    mvn -B versions:set-property -Dproperty=xccVersion -DnewVersion="$XCC_VERSION" -DgenerateBackupPoms=false -DxccVersion="$XCC_VERSION"
+                    mvn -B clean package -DskipTests=true -DxccVersion="$XCC_VERSION"
                     '''
                 archiveArtifacts artifacts: 'deliverable/mlcp-*-bin.zip', fingerprint: true
                 archiveArtifacts artifacts: 'deliverable/mlcp-*-src.zip', fingerprint: true
