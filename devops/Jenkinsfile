@@ -25,7 +25,7 @@ pipeline {
         timestamps()
     }
     environment {
-        JAVA_HOME = '/home/builder/java/jdk-11.0.2'
+        JAVA_HOME = '/home/builder/java/jdk-11.0.20'
         MAVEN_HOME = '/home/builder/mvn/apache-maven-3.6.3'
         PATH = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}"
     }
@@ -34,43 +34,6 @@ pipeline {
             steps {
                 cleanWs()
                 checkout scm
-                sh '''#!/bin/bash
-                    set -euo pipefail
-                    mkdir -p "$WORKSPACE/maven-tls-diagnostics"
-                    for java_home in /home/builder/java/jdk-11.0.20 \
-                                     /home/builder/java/openjdk_ri/jdk-11 \
-                                     /usr/lib/jvm/java-11-openjdk \
-                                     /usr/lib/jvm/java-17-openjdk; do
-                        if [[ ! -x "$java_home/bin/java" ]]; then
-                            echo "JDK unavailable: $java_home"
-                            continue
-                        fi
-                        echo "Testing JDK: $java_home"
-                        "$java_home/bin/java" -version
-                        mode=$(echo "$java_home" | tr '/' '_')
-                        args=(-B -q -DforceStdout
-                              "-Dmaven.repo.local=$WORKSPACE/maven-tls-diagnostics/$mode")
-                        log="$WORKSPACE/maven-tls-diagnostics/$mode.log"
-                        if JAVA_HOME="$java_home" PATH="$java_home/bin:$PATH" timeout 5m mvn \
-                            "${args[@]}" org.apache.maven.plugins:maven-help-plugin:3.5.2:evaluate \
-                            -Dexpression=project.version > "$log" 2>&1; then
-                            echo "Maven with $java_home: PASS"
-                        else
-                            status=$?
-                            echo "Maven with $java_home: FAIL (exit $status)"
-                            if grep -qiE 'peer not authenticated|PKIX|certificate|handshake|No PSK available' "$log"; then
-                                echo "Maven with $java_home reported a TLS or certificate error"
-                            else
-                                echo "Maven with $java_home failed for a reason other than a recognized TLS error"
-                            fi
-                            grep '^\\[ERROR\\]' "$log" | \
-                                sed -E 's#https?://[^[:space:]]+#<repository-url>#g; s/([Pp]assword|[Tt]oken|[Ss]ecret)([=:][[:space:]]*)[^[:space:],;]+/\\1\\2[redacted]/g' | \
-                                sed -n '1,8p' || true
-                        fi
-                    done
-                    echo 'Diagnostic run completed; stopping before build and publication.'
-                    exit 1
-                    '''
                 script {
                     def branch = env.CHANGE_BRANCH ?: env.BRANCH_NAME
                     if (!branch) error 'Cannot determine the MLCP source branch'
