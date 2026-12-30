@@ -25,7 +25,7 @@ pipeline {
         timestamps()
     }
     environment {
-        JAVA_HOME = '/home/builder/java/jdk-11.0.2'
+        JAVA_HOME = '/home/builder/java/jdk-11.0.20'
         MAVEN_HOME = '/home/builder/mvn/apache-maven-3.6.3'
         PATH = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}"
     }
