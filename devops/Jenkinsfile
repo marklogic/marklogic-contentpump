@@ -41,7 +41,6 @@ pipeline {
         JAVA_HOME = '/home/builder/java/jdk-11.0.20'
         MAVEN_HOME = '/home/builder/mvn/apache-maven-3.6.3'
         PATH = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}"
-        XCC_VIRTUAL_REPO = 'ml-generic-tierpoint'
     }
     stages {
         stage('Prepare MLCP with XCC') {
@@ -69,7 +68,7 @@ pipeline {
 
                     def packageVersion = xccVersion.replaceFirst(/\.(\d{8})$/, '-$1')
                     def xccName = "MarkXCC.Java-${packageVersion}.zip"
-                    def source = "${env.XCC_VIRTUAL_REPO}/b${xccVersion.tokenize('.')[0]}/xcc/${xccName}"
+                    def source = "ml-generic-tierpoint/b${xccVersion.tokenize('.')[0]}/xcc/${xccName}"
                     def spec = [files: [[pattern: source, target: 'xcc-input/', flat: 'true']]]
                     artifactoryServer().download(spec: JsonOutput.toJson(spec), failNoOp: true)
                     if (!fileExists("xcc-input/${xccName}")) error "Missing XCC package: ${source}"
