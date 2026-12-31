@@ -54,12 +54,9 @@ pipeline {
                     if (!(version ==~ /\d+(?:\.\d+)+/)) error "Invalid MLCP version: ${version}"
                     env.MLCP_BASE_VERSION = version
                     env.MLCP_BUILD_VERSION = version
-                    env.XCC_RELEASE = branch.startsWith('release-') ? 'true' : 'false'
-                    if (env.XCC_RELEASE == 'false') {
+                    if (!branch.startsWith('release-')) {
                         def date = new Date().format('yyyyMMdd', TimeZone.getTimeZone('America/Los_Angeles'))
                         env.MLCP_BUILD_VERSION = "${version}.${date}"
-                    }
-                    if (env.MLCP_BUILD_VERSION != version) {
                         sh(script: "mvn -B versions:set -DnewVersion='${env.MLCP_BUILD_VERSION}' -DgenerateBackupPoms=false")
                     }
                     def xccVersion = params.XCC_VERSION_OVERRIDE?.trim() ?: env.MLCP_BUILD_VERSION
