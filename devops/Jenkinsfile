@@ -1,4 +1,5 @@
 import groovy.json.JsonOutput
+import groovy.json.JsonSlurperClassic
 
 def artifactoryServer() {
     Artifactory.newServer(
@@ -100,6 +101,45 @@ pipeline {
                     mvn -B clean package -DskipTests=true -DxccVersion="$XCC_VERSION"
                     '''
                 script {
+                    def sbomFile = mlcpArtifacts().find { it.endsWith('.spdx.json') }
+                    if (!fileExists(sbomFile)) error "Missing required MLCP SBOM: ${sbomFile}"
+
+                    def sbom = new JsonSlurperClassic().parse(new File(sbomFile))
+                    def expectedMlcpName = "MarkLogic-mlcp-${env.MLCP_BUILD_VERSION}"
+                    if (sbom.name != expectedMlcpName) {
+                        error "Stale MLCP SBOM document name: expected ${expectedMlcpName}, found ${sbom.name}"
+                    }
+
+                    def xccPackages = (sbom.packages ?: []).findAll { it.name == 'MarkLogic XCC' }
+                    if (xccPackages.size() != 1) {
+                        error "MLCP SBOM must contain exactly one MarkLogic XCC package"
+                    }
+                    if (xccPackages[0].versionInfo != env.XCC_VERSION) {
+                        error "Stale XCC SBOM version: expected ${env.XCC_VERSION}, found ${xccPackages[0].versionInfo}"
+                    }
+
+                    def binArtifact = mlcpArtifacts().find { it.endsWith('-bin.zip') }
+                    def jarEntry = "mlcp-${env.MLCP_BUILD_VERSION}/lib/marklogic-xcc-${env.XCC_VERSION}.jar"
+                    withEnv([
+                        "MLCP_BIN=${binArtifact}",
+                        "EXPECTED_XCC_JAR=${jarEntry}"
+                    ]) {
+                        sh '''#!/bin/bash
+                            set -euo pipefail
+                            entries=$(unzip -Z -1 "$MLCP_BIN")
+                            count=$(printf '%s\\n' "$entries" | awk -v expected="$EXPECTED_XCC_JAR" '$0 == expected { n++ } END { print n+0 }')
+                            [[ "$count" -eq 1 ]] || {
+                                echo "Built MLCP artifact $MLCP_BIN does not contain exactly one $EXPECTED_XCC_JAR" >&2
+                                exit 1
+                            }
+                            stale_count=$(printf '%s\\n' "$entries" | awk '/\\/lib\\/marklogic-xcc-[^\\/]+\\.jar$/ { n++ } END { print n+0 }')
+                            [[ "$stale_count" -eq 1 ]] || {
+                                echo "Built MLCP artifact $MLCP_BIN contains unexpected XCC JAR entries" >&2
+                                exit 1
+                            }
+                            '''
+                    }
+
                     mlcpArtifacts().each { file ->
                         archiveArtifacts artifacts: file, fingerprint: true, allowEmptyArchive: false
                     }
