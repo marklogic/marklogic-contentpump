@@ -59,13 +59,11 @@ pipeline {
                         env.MLCP_BUILD_VERSION = "${version}.${date}"
                         sh(script: "mvn -B versions:set -DnewVersion='${env.MLCP_BUILD_VERSION}' -DgenerateBackupPoms=false")
                     }
-                    def xccVersion = params.XCC_VERSION_OVERRIDE?.trim() ?: env.MLCP_BUILD_VERSION
-                    if (!(xccVersion ==~ /\d+(?:\.\d+)+/)) error "Invalid XCC version: ${xccVersion}"
-                    env.XCC_VERSION = xccVersion
+                    env.XCC_VERSION = params.XCC_VERSION_OVERRIDE?.trim() ?: env.MLCP_BUILD_VERSION
+                    if (!(env.XCC_VERSION ==~ /\d+(?:\.\d+)+/)) error "Invalid XCC version: ${env.XCC_VERSION}"
 
-                    def packageVersion = xccVersion.replaceFirst(/\.(\d{8})$/, '-$1')
-                    def xccName = "MarkXCC.Java-${packageVersion}.zip"
-                    def source = "ml-generic-tierpoint/b${xccVersion.tokenize('.')[0]}/xcc/${xccName}"
+                    def xccName = "MarkXCC.Java-${env.XCC_VERSION.replaceFirst(/\.(\d{8})$/, '-$1')}.zip"
+                    def source = "ml-generic-tierpoint/b${env.XCC_VERSION.tokenize('.')[0]}/xcc/${xccName}"
                     def spec = [files: [[pattern: source, target: 'xcc-input/', flat: 'true']]]
                     artifactoryServer().download(spec: JsonOutput.toJson(spec), failNoOp: true)
                     if (!fileExists("xcc-input/${xccName}")) error "Missing XCC package: ${source}"
