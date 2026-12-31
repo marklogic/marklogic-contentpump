@@ -103,44 +103,57 @@ pipeline {
                     def sbomFile = mlcpArtifacts().find { it.endsWith('.spdx.json') }
                     if (!fileExists(sbomFile)) error "Missing required MLCP SBOM: ${sbomFile}"
 
+                    def sbomText = readFile(file: sbomFile)
+                    def expectedName = "MarkLogic-mlcp-${env.MLCP_BUILD_VERSION}"
+                    def escapedName = expectedName.replace('.', '\\.')
+                    def sbomNamePattern = ~(/"name"\s*:\s*"${escapedName}"/)
+                    def sbomNameMatches = sbomNamePattern.matcher(sbomText)
+                    def sbomNameCount = 0
+                    while (sbomNameMatches.find()) sbomNameCount++
+                    if (sbomNameCount != 1) {
+                        error "Stale MLCP SBOM document name: expected exactly ${expectedName}"
+                    }
+
+                    def xccNameMatcher = ~/"name"\s*:\s*"MarkLogic XCC"/
+                    def xccNameMatches = xccNameMatcher.matcher(sbomText)
+                    def xccNameCount = 0
+                    def xccNameIndex = -1
+                    while (xccNameMatches.find()) {
+                        xccNameCount++
+                        if (xccNameIndex < 0) xccNameIndex = xccNameMatches.start()
+                    }
+                    if (xccNameCount != 1) {
+                        error "MLCP SBOM must contain exactly one MarkLogic XCC package"
+                    }
+                    def xccTail = sbomText.substring(xccNameIndex)
+                    def xccVersionMatch = xccTail =~ /"versionInfo"\s*:\s*"([^"]+)"/
+                    if (!xccVersionMatch.find()) {
+                        error "MLCP SBOM MarkLogic XCC package has no versionInfo"
+                    }
+                    def xccVersion = xccVersionMatch.group(1)
+                    if (xccVersion != env.XCC_VERSION) {
+                        error "Stale XCC SBOM version: expected ${env.XCC_VERSION}, found ${xccVersion}"
+                    }
+
                     def binArtifact = mlcpArtifacts().find { it.endsWith('-bin.zip') }
                     def jarEntry = "mlcp-${env.MLCP_BUILD_VERSION}/lib/marklogic-xcc-${env.XCC_VERSION}.jar"
                     withEnv([
-                        "MLCP_SBOM=${sbomFile}",
                         "MLCP_BIN=${binArtifact}",
-                        "MLCP_BUILD_VERSION=${env.MLCP_BUILD_VERSION}",
-                        "XCC_BUILD_VERSION=${env.XCC_VERSION}",
                         "EXPECTED_XCC_JAR=${jarEntry}"
                     ]) {
                         sh '''#!/bin/bash
                             set -euo pipefail
-                            python3 - "$MLCP_SBOM" "$MLCP_BUILD_VERSION" "$XCC_BUILD_VERSION" "$MLCP_BIN" "$EXPECTED_XCC_JAR" <<'PY'
-import json
-import sys
-import zipfile
-
-sbom_path, mlcp_version, xcc_version, bin_path, expected_xcc_jar = sys.argv[1:]
-with open(sbom_path, "r", encoding="utf-8") as handle:
-    sbom = json.load(handle)
-
-expected_name = "MarkLogic-mlcp-" + mlcp_version
-if sbom.get("name") != expected_name:
-    raise SystemExit("Stale MLCP SBOM document name: expected %s, found %s" % (expected_name, sbom.get("name")))
-
-xcc_packages = [pkg for pkg in sbom.get("packages", []) if pkg.get("name") == "MarkLogic XCC"]
-if len(xcc_packages) != 1:
-    raise SystemExit("MLCP SBOM must contain exactly one MarkLogic XCC package")
-if xcc_packages[0].get("versionInfo") != xcc_version:
-    raise SystemExit("Stale XCC SBOM version: expected %s, found %s" % (xcc_version, xcc_packages[0].get("versionInfo")))
-
-with zipfile.ZipFile(bin_path) as archive:
-    xcc_entries = [name for name in archive.namelist()
-                   if "/lib/marklogic-xcc-" in "/" + name and name.endswith(".jar")]
-if xcc_entries.count(expected_xcc_jar) != 1:
-    raise SystemExit("Built MLCP artifact %s does not contain exactly one %s" % (bin_path, expected_xcc_jar))
-if len(xcc_entries) != 1:
-    raise SystemExit("Built MLCP artifact %s contains unexpected XCC JAR entries: %s" % (bin_path, ", ".join(xcc_entries)))
-PY
+                            entries=$(unzip -Z -1 "$MLCP_BIN")
+                            count=$(printf '%s\n' "$entries" | awk -v expected="$EXPECTED_XCC_JAR" '$0 == expected { n++ } END { print n+0 }')
+                            [[ "$count" -eq 1 ]] || {
+                                echo "Built MLCP artifact $MLCP_BIN does not contain exactly one $EXPECTED_XCC_JAR" >&2
+                                exit 1
+                            }
+                            stale_count=$(printf '%s\n' "$entries" | awk '/\\/lib\\/marklogic-xcc-[^\\/]+\\.jar$/ { n++ } END { print n+0 }')
+                            [[ "$stale_count" -eq 1 ]] || {
+                                echo "Built MLCP artifact $MLCP_BIN contains unexpected XCC JAR entries" >&2
+                                exit 1
+                            }
                             '''
                     }
 
