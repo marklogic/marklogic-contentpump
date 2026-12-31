@@ -74,19 +74,19 @@ pipeline {
                 }
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    jar="lib/marklogic-xcc-${XCC_VERSION}.jar"
-                    count=$(unzip -Z -1 "$XCC_PACKAGE" | awk -v expected="$jar" '$0 == expected { n++ } END { print n+0 }')
+                    source_jar="lib/marklogic-xcc-${XCC_VERSION}.jar"
+                    destination_jar="src/lib/marklogic-xcc-${POM_XCC_VERSION}.jar"
+                    count=$(unzip -Z -1 "$XCC_PACKAGE" | awk -v expected="$source_jar" '$0 == expected { n++ } END { print n+0 }')
                     if [[ "$count" -ne 1 ]]; then
-                        echo "Expected exactly one $jar in $XCC_PACKAGE" >&2
+                        echo "Expected exactly one $source_jar in $XCC_PACKAGE" >&2
                         exit 1
                     fi
-                    destination="src/lib/marklogic-xcc-${POM_XCC_VERSION}.jar"
-                    unzip -p "$XCC_PACKAGE" "$jar" > "$destination"
-                    test -s "$destination"
-                    unzip -tqq "$destination"
+                    unzip -p "$XCC_PACKAGE" "$source_jar" > "$destination_jar"
+                    test -s "$destination_jar"
+                    unzip -tqq "$destination_jar"
                     find src/lib -maxdepth 1 -type f -name 'marklogic-xcc-*.jar' \
                         ! -name "marklogic-xcc-${POM_XCC_VERSION}.jar" -print -delete
-                    echo "Using $jar from $XCC_PACKAGE"
+                    echo "Using $source_jar from $XCC_PACKAGE"
                     '''
             }
         }
